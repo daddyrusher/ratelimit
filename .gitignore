@@ -3,3 +3,4 @@
 *.test
 *.out
 *.prof
+.e2e/

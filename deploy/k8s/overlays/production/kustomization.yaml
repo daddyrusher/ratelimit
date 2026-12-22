@@ -1,0 +1,15 @@
+# An example to copy. The secret "redis" must exist and point to a managed
+# Redis with TLS and a password: rediss://user:password@host:6379
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ratelimit
+resources:
+  - ../../base
+  - autoscaling.yaml
+images:
+  - {name: ratelimit-demo, newName: ghcr.io/daddyrusher/ratelimit-demo, newTag: v0.1.0}
+patches:
+  - target: {kind: Deployment, name: demo}
+    patch: |
+      - op: remove # the autoscaler decides
+        path: /spec/replicas

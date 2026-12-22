@@ -1,0 +1,13 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: demo
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: demo}
+  minReplicas: 3
+  maxReplicas: 9 # MAX_REPLICAS without the extra pod of a rollout
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: AverageValue, averageValue: 500m}

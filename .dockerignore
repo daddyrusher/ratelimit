@@ -5,3 +5,4 @@ deploy
 load
 **/*_test.go
 **/testdata
+.e2e

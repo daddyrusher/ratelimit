@@ -1,0 +1,94 @@
+# Expects a secret "redis" with the key "url".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo
+  labels: {app: demo}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: demo}
+  strategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata:
+      labels: {app: demo}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: demo}
+      containers:
+        - name: demo
+          image: ratelimit-demo
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef: {name: redis, key: url}
+            # Pods that ever run at once, the extra one of a rollout included.
+            # Without Redis each pod enforces 1/MAX_REPLICAS of a limit.
+            - {name: MAX_REPLICAS, value: "10"}
+            - {name: RATE, value: "100"}
+            - {name: BURST, value: "50"}
+            - {name: LEASE, value: "10"}
+            - {name: GOMEMLIMIT, value: "400MiB"}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: admin, containerPort: 8081}
+            - {name: grpc, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          lifecycle:
+            preStop: # until every node has stopped sending new connections here
+              sleep: {seconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo
+spec:
+  selector: {app: demo}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+    - {name: grpc, port: 9090, targetPort: grpc}
+---
+# One address per pod, for Prometheus.
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-admin
+spec:
+  clusterIP: None
+  selector: {app: demo}
+  ports:
+    - {name: admin, port: 8081, targetPort: admin}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: demo
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: demo}
