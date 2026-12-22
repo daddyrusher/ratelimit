@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 	"time"
 )
 
@@ -95,11 +95,13 @@ type Limiter struct {
 	localLimit Limit
 }
 
+// Names are part of store keys, metric labels and HTTP headers.
+var policyName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
 // New returns a limiter that keeps its counters in store.
 func New(store Store, policy Policy, options ...Option) (*Limiter, error) {
-	if policy.Name == "" || strings.Contains(policy.Name, ":") {
-		// Keys are "name:client", so a colon could make two policies share one.
-		return nil, fmt.Errorf("ratelimit: policy name %q must be non-empty and without colons", policy.Name)
+	if !policyName.MatchString(policy.Name) {
+		return nil, fmt.Errorf("ratelimit: policy name %q must match %v", policy.Name, policyName)
 	}
 	if err := policy.Limit.Validate(); err != nil {
 		return nil, fmt.Errorf("policy %q: %w", policy.Name, err)

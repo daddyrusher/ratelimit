@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package quotes.v1;
+
+option go_package = "github.com/daddyrusher/ratelimit/cmd/demo/quotes";
+
+// Quotes stands for any gRPC service worth protecting.
+service Quotes {
+  rpc Get(GetRequest) returns (GetResponse);
+}
+
+message GetRequest {}
+
+message GetResponse {
+  string text = 1;
+}
