@@ -82,7 +82,7 @@ func TestMemoryDoesNotGrowWithTheNumberOfKeys(t *testing.T) {
 	for i := range 1_000_000 {
 		take(t, m, strconv.Itoa(i), limit, 1)
 	}
-	if got := m.len(); got > maxKeys {
+	if got := m.tats.len(); got > maxKeys {
 		t.Fatalf("%d keys are kept, want at most %d", got, maxKeys)
 	}
 }
@@ -96,7 +96,7 @@ func TestMemoryForgetsExpiredKeys(t *testing.T) {
 			}
 			time.Sleep(time.Second)
 		}
-		if got := m.len(); got > 5000 {
+		if got := m.tats.len(); got > 5000 {
 			t.Fatalf("%d keys are kept, only 1000 were in use at once", got)
 		}
 	})

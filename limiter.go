@@ -1,0 +1,201 @@
+package ratelimit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Policy is a named limit applied to every client separately.
+type Policy struct {
+	// Name separates the counters of policies that share a store and labels
+	// their metrics.
+	Name  string
+	Limit Limit
+	// Fallback says what to do while the store does not answer. Required,
+	// except with Memory, which always answers.
+	Fallback Fallback
+	// Observe lets every request through and only reports what would have been
+	// refused. Use it to try a limit on real traffic.
+	Observe bool
+}
+
+// Fallback is what a Limiter does while its store does not answer.
+type Fallback struct {
+	replicas int
+	refuse   bool
+}
+
+// Refuse refuses every request, for operations where letting too many through
+// is worse than an outage, such as password checks.
+func Refuse() Fallback { return Fallback{refuse: true} }
+
+// LocalShare lets each process enforce 1/replicas of the limit on its own.
+// While there are no more processes than that, together they stay within the
+// limit. The burst of a share is at least one event, so the total burst can
+// reach the number of replicas.
+func LocalShare(replicas int) Fallback { return Fallback{replicas: replicas} }
+
+// Source tells what a decision is based on.
+type Source string
+
+// Sources of decisions.
+const (
+	SourceStore     Source = "store"      // the store answered
+	SourceDenyCache Source = "deny_cache" // the store has already said how long to wait
+	SourceFallback  Source = "fallback"   // the store did not answer
+)
+
+// Event describes one decision to an observer.
+type Event struct {
+	Policy string
+	// Allowed is the decision itself, even if Policy.Observe overruled it.
+	Allowed  bool
+	Source   Source
+	Duration time.Duration
+	// Err is why the store did not answer.
+	Err error
+}
+
+// Option changes a Limiter.
+type Option func(*Limiter)
+
+// WithObserver calls observe after every decision, on the goroutine of the
+// request.
+func WithObserver(observe func(Event)) Option {
+	return func(l *Limiter) { l.observe = observe }
+}
+
+// WithLocalKeys sets how many clients a process remembers for the deny cache
+// and, separately, for LocalShare. The default is 100,000.
+func WithLocalKeys(n int) Option {
+	return func(l *Limiter) { l.localKeys = n }
+}
+
+// Limiter applies one policy. It is safe for concurrent use.
+type Limiter struct {
+	policy    Policy
+	store     Store
+	observe   func(Event)
+	localKeys int
+
+	denied     *table // until when the store refuses a client, nil if unused
+	local      *Memory
+	localLimit Limit
+}
+
+// New returns a limiter that keeps its counters in store.
+func New(store Store, policy Policy, options ...Option) (*Limiter, error) {
+	if policy.Name == "" || strings.Contains(policy.Name, ":") {
+		// Keys are "name:client", so a colon could make two policies share one.
+		return nil, fmt.Errorf("ratelimit: policy name %q must be non-empty and without colons", policy.Name)
+	}
+	if err := policy.Limit.Validate(); err != nil {
+		return nil, fmt.Errorf("policy %q: %w", policy.Name, err)
+	}
+	l := &Limiter{policy: policy, store: store, observe: func(Event) {}, localKeys: 100_000}
+	for _, option := range options {
+		option(l)
+	}
+	if _, ok := store.(*Memory); ok {
+		return l, nil // asking it is as cheap as a cache
+	}
+	l.denied = newTable(l.localKeys)
+
+	switch fallback := policy.Fallback; {
+	case fallback.refuse:
+	case fallback.replicas > 0:
+		l.local = NewMemory(l.localKeys)
+		l.localLimit = Limit{
+			Rate:   policy.Limit.Rate,
+			Period: policy.Limit.Period * time.Duration(fallback.replicas),
+			Burst:  max(1, policy.Limit.Burst/fallback.replicas),
+		}
+		if err := l.localLimit.Validate(); err != nil {
+			return nil, fmt.Errorf("policy %q: local share: %w", policy.Name, err)
+		}
+	default:
+		return nil, fmt.Errorf("policy %q: choose a fallback: Refuse or LocalShare", policy.Name)
+	}
+	return l, nil
+}
+
+// Policy returns the policy of the limiter.
+func (l *Limiter) Policy() Policy { return l.policy }
+
+// Allow decides whether client may do one more thing now.
+func (l *Limiter) Allow(ctx context.Context, client string) Decision {
+	return l.AllowN(ctx, client, 1)
+}
+
+// AllowN decides whether client may do n more things now: all of them or none.
+// A cost that could never pass is refused.
+func (l *Limiter) AllowN(ctx context.Context, client string, n int) Decision {
+	start := time.Now()
+	d, source, err := l.decide(ctx, client, n)
+	l.observe(Event{
+		Policy:   l.policy.Name,
+		Allowed:  d.Allowed,
+		Source:   source,
+		Duration: time.Since(start),
+		Err:      err,
+	})
+	if l.policy.Observe {
+		d.Allowed, d.RetryAfter = true, 0
+	}
+	return d
+}
+
+func (l *Limiter) decide(ctx context.Context, client string, n int) (Decision, Source, error) {
+	key := l.policy.Name + ":" + client
+	if d, ok := l.knownRefusal(key); ok {
+		return d, SourceDenyCache, nil
+	}
+	var asked int64
+	if l.denied != nil {
+		asked = l.denied.now()
+	}
+	d, err := l.store.Take(ctx, key, l.policy.Limit, n)
+	switch {
+	case err == nil:
+		// If one event has to wait, so does any larger request, but not the
+		// other way round. The wait is counted from before the question, so the
+		// cache can only end it early.
+		if !d.Allowed && n == 1 && l.denied != nil {
+			l.denied.set(key, asked+toTicks(d.RetryAfter))
+		}
+		return d, SourceStore, nil
+	case errors.Is(err, ErrCost), ctx.Err() != nil:
+		return Decision{}, SourceStore, err
+	default:
+		return l.withoutStore(ctx, key, n), SourceFallback, err
+	}
+}
+
+func (l *Limiter) knownRefusal(key string) (Decision, bool) {
+	if l.denied == nil {
+		return Decision{}, false
+	}
+	wait := l.denied.get(key) - l.denied.now()
+	if wait <= 0 {
+		return Decision{}, false
+	}
+	return Decision{
+		RetryAfter: fromTicks(wait),
+		ResetAfter: fromTicks(wait + int64(l.policy.Limit.Burst-1)*l.policy.Limit.interval()),
+	}, true
+}
+
+func (l *Limiter) withoutStore(ctx context.Context, key string, n int) Decision {
+	const retry = time.Second
+	if l.local == nil {
+		return Decision{RetryAfter: retry}
+	}
+	d, err := l.local.Take(ctx, key, l.localLimit, n)
+	if err != nil { // n does not fit into the share of this process
+		return Decision{RetryAfter: retry}
+	}
+	return d
+}
