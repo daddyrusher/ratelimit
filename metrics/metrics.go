@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"net"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -46,10 +47,11 @@ func New(registry prometheus.Registerer) (func(ratelimit.Event), error) {
 }
 
 func reason(err error) string {
+	var network net.Error
 	switch {
 	case errors.Is(err, ratelimit.ErrUnavailable):
 		return "not_asked"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"

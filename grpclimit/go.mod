@@ -3,7 +3,7 @@ module github.com/daddyrusher/ratelimit/grpclimit
 go 1.27
 
 require (
-	github.com/daddyrusher/ratelimit v0.0.0
+	github.com/daddyrusher/ratelimit v0.1.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12

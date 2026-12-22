@@ -1,7 +1,7 @@
 MODULES := . grpclimit cmd/demo
 each = @set -e; for m in $(MODULES); do echo "== $$m"; (cd $$m && $(1)); done
 
-.PHONY: test tidy fuzz bench lint vuln generate image
+.PHONY: test tidy fuzz bench lint vuln generate image e2e up down capacity alerts
 
 test: ## run all tests; needs Docker
 	$(call each,go test -race -count=1 ./...)
@@ -28,3 +28,22 @@ generate: ## generate the gRPC code of the demo; needs Docker
 
 image:
 	docker build -t ratelimit-demo:dev .
+
+# On a Mac: make e2e CLUSTER=apple
+export CLUSTER ?= kind
+
+e2e: ## check the limits in a Kubernetes cluster
+	./deploy/k8s/e2e.sh
+
+up: ## a cluster with the demo, Prometheus and Grafana
+	./deploy/k8s/e2e.sh up
+
+down: ## delete that cluster
+	./deploy/k8s/e2e.sh down
+
+capacity: ## look for the limits of the demo in the cluster of "make up"
+	./load/capacity.sh
+
+alerts: ## test the alerts
+	docker run --rm -v "$(CURDIR)/deploy/k8s/overlays/observability":/w:ro -w /w --entrypoint promtool \
+		prom/prometheus:v3.17.0 test rules alerts_test.yaml

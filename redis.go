@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,8 +26,9 @@ var ErrUnavailable = errors.New("ratelimit: redis is unavailable")
 type RedisOptions struct {
 	// Timeout for one request, 50ms by default.
 	Timeout time.Duration
-	// Pause is how long Redis is left alone after three failures in a row, 1s
-	// by default. Then a single request tries again.
+	// Pause is how long Redis, or the failed master of a cluster, is left alone
+	// after three failures in a row, 1s by default. Then a single request tries
+	// again.
 	Pause time.Duration
 	// MaxInFlight is how many requests may wait for Redis at once, 1000 by
 	// default. The rest get ErrUnavailable instead of queueing up.
@@ -42,10 +45,17 @@ type Redis struct {
 	pause    time.Duration
 	inFlight chan struct{}
 
-	start    time.Time
+	start time.Time
+	// single is the health of a single server, masters are those of a cluster
+	// by address: losing one must not stop requests to the others.
+	single  health
+	masters sync.Map
+}
+
+type health struct {
 	failures atomic.Int32
-	// retryAt is when Redis may be asked again, counted from start. Zero while
-	// Redis is healthy.
+	// retryAt is when the server may be asked again, counted from the creation
+	// of the store. Zero while the server is healthy.
 	retryAt atomic.Int64
 }
 
@@ -102,7 +112,10 @@ func (r *Redis) Take(ctx context.Context, key string, limit Limit, n int) (Decis
 	if err := ctx.Err(); err != nil {
 		return Decision{}, err
 	}
-	if !r.mayAsk() {
+	deadline, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	server := r.serverOf(deadline, key)
+	if !r.mayAsk(server) {
 		return Decision{}, ErrUnavailable
 	}
 	select {
@@ -112,19 +125,16 @@ func (r *Redis) Take(ctx context.Context, key string, limit Limit, n int) (Decis
 		return Decision{}, ErrUnavailable
 	}
 
-	deadline, cancel := context.WithTimeout(ctx, r.timeout)
-	defer cancel()
 	reply, err := gcraScript.Run(deadline, r.client, []string{key}, limit.interval(), limit.Burst, n).Int64Slice()
 	if err != nil {
-		// A caller that gave up says nothing about the health of Redis.
-		if ctx.Err() == nil {
-			r.failed(context.WithoutCancel(ctx))
+		if !gaveUp(ctx, deadline, err) {
+			r.failed(context.WithoutCancel(ctx), server)
 		}
 		return Decision{}, fmt.Errorf("ratelimit: redis: %w", err)
 	}
-	if r.failures.Load() != 0 { // no writes to shared memory while all is well
-		r.failures.Store(0)
-		r.retryAt.Store(0)
+	if server.failures.Load() != 0 { // no writes to shared memory while all is well
+		server.failures.Store(0)
+		server.retryAt.Store(0)
 	}
 	if len(reply) != 4 {
 		return Decision{}, fmt.Errorf("ratelimit: redis: unexpected reply %v", reply)
@@ -137,22 +147,56 @@ func (r *Redis) Take(ctx context.Context, key string, limit Limit, n int) (Decis
 	}, nil
 }
 
+// gaveUp tells whether the caller stopped waiting before Timeout. That says
+// nothing about the health of Redis. A read can time out by the caller's
+// deadline slightly before the caller's context reports it.
+func gaveUp(caller, own context.Context, err error) bool {
+	if caller.Err() != nil {
+		return true
+	}
+	callerDeadline, _ := caller.Deadline()
+	ownDeadline, _ := own.Deadline()
+	return isTimeout(err) && callerDeadline.Equal(ownDeadline)
+}
+
+func isTimeout(err error) bool {
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout()
+}
+
+// serverOf returns the health of the server responsible for key.
+func (r *Redis) serverOf(ctx context.Context, key string) *health {
+	cluster, ok := r.client.(*redis.ClusterClient)
+	if !ok {
+		return &r.single
+	}
+	master, err := cluster.MasterForKey(ctx, key)
+	if err != nil { // the cluster has not been reached yet
+		return &r.single
+	}
+	addr := master.Options().Addr
+	if known, ok := r.masters.Load(addr); ok {
+		return known.(*health)
+	}
+	known, _ := r.masters.LoadOrStore(addr, new(health))
+	return known.(*health)
+}
+
 // mayAsk is false during a pause. When it ends, only one caller gets true and
 // the pause is extended for the rest until that caller succeeds.
-func (r *Redis) mayAsk() bool {
-	retryAt := r.retryAt.Load()
+func (r *Redis) mayAsk(server *health) bool {
+	retryAt := server.retryAt.Load()
 	if retryAt == 0 {
 		return true
 	}
 	now := int64(time.Since(r.start))
-	return now >= retryAt && r.retryAt.CompareAndSwap(retryAt, now+int64(r.pause))
+	return now >= retryAt && server.retryAt.CompareAndSwap(retryAt, now+int64(r.pause))
 }
 
-func (r *Redis) failed(ctx context.Context) {
-	if r.failures.Add(1) < failuresBeforePause {
-		return
+func (r *Redis) failed(ctx context.Context, server *health) {
+	if server.failures.Add(1) >= failuresBeforePause {
+		server.retryAt.Store(int64(time.Since(r.start) + r.pause))
 	}
-	r.retryAt.Store(int64(time.Since(r.start) + r.pause))
 	if cluster, ok := r.client.(*redis.ClusterClient); ok {
 		// Another node may have taken over. By itself the client would keep
 		// asking the lost one for up to a minute.

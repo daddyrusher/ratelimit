@@ -26,6 +26,8 @@ func gcra(tat, now, interval, burst, cost int64) (next int64, d Decision) {
 	capacity := burst * interval
 	// A tat beyond now+capacity is left over from a larger limit, or the clock
 	// was set back. Without the upper bound the key could stay blocked for long.
+	// The caller stores a corrected tat even after a refusal, or the bound would
+	// move along with now.
 	tat = min(max(tat, now), now+capacity)
 
 	next = tat + cost*interval

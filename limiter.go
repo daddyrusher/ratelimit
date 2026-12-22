@@ -167,6 +167,9 @@ func (l *Limiter) AllowN(ctx context.Context, client string, n int) Decision {
 }
 
 func (l *Limiter) decide(ctx context.Context, client string, n int) (Decision, Source, error) {
+	if n < 1 || n > l.policy.Limit.Burst {
+		return Decision{}, SourceStore, ErrCost
+	}
 	key := l.policy.Name + ":" + client
 	if d, ok := l.knownRefusal(key); ok {
 		return d, SourceDenyCache, nil

@@ -45,3 +45,15 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: "**/go.sum"
       - run: make vuln
+
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make alerts
+      - run: make e2e

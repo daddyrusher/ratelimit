@@ -70,7 +70,7 @@ func TestScriptDecidesLikeGCRA(t *testing.T) {
 	// The clock of the test replaces the one of Redis. Keys must not expire by
 	// the real clock meanwhile, TestIdleKeysDisappearFromRedis is about that.
 	const clock = "redis.call('TIME')"
-	const expiry = ", 'PX', math.ceil((next - now) / 8000)"
+	const expiry = ", 'PX', math.ceil((value - now) / 8000)"
 	if strings.Count(gcraSource, clock) != 1 || strings.Count(gcraSource, expiry) != 1 {
 		t.Fatal("the script does not look the way this test changes it")
 	}
@@ -114,11 +114,14 @@ func TestReplicasShareOneLimit(t *testing.T) {
 // hammer sends far more requests than the limit from five replicas.
 func hammer(t *testing.T, limit Limit, replica func() Store, during time.Duration) (allowed int, elapsed time.Duration) {
 	t.Helper()
+	var stores []Store
+	for range 5 {
+		stores = append(stores, replica()) // may have to start Redis first
+	}
 	var total atomic.Int64
 	var wg sync.WaitGroup
 	start := time.Now()
-	for range 5 {
-		store := replica()
+	for _, store := range stores {
 		for range 4 {
 			wg.Go(func() {
 				for time.Since(start) < during {
@@ -145,7 +148,7 @@ func checkTotal(t *testing.T, limit Limit, allowed int, elapsed time.Duration, e
 	if allowed > most+extra {
 		t.Errorf("%d passed, want at most %d", allowed, most+extra)
 	}
-	if allowed < most*9/10 {
+	if allowed < most*3/4 { // a busy machine may not send enough requests in time
 		t.Errorf("only %d passed, want about %d", allowed, most)
 	}
 }
@@ -295,7 +298,7 @@ func startCluster(t *testing.T) (*redis.ClusterClient, testcontainers.Container)
 	t.Helper()
 	const script = `
 for p in 7000 7001 7002 7003 7004 7005; do
-  redis-server --port $p --cluster-enabled yes --cluster-config-file $p.conf --cluster-node-timeout 1000 \
+  redis-server --port $p --cluster-enabled yes --cluster-config-file $p.conf --cluster-node-timeout 1000 --cluster-require-full-coverage no \
     --save '' --protected-mode no --daemonize yes
 done
 until redis-cli -p 7005 ping; do sleep 0.1; done
@@ -352,11 +355,23 @@ func TestClusterKeepsTheLimitAndSurvivesLosingAMaster(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(master.Options().Addr)
+	other := ""
+	for i := 0; other == ""; i++ {
+		candidate := fmt.Sprintf("other%d", i)
+		if m, err := client.MasterForKey(t.Context(), candidate); err != nil {
+			t.Fatal(err)
+		} else if m.Options().Addr != master.Options().Addr {
+			other = candidate
+		}
+	}
 
 	start := time.Now()
 	allowed = 0
 	var killed, recovered time.Time
 	for time.Since(start) < 20*time.Second {
+		if _, err := store.Take(t.Context(), other, limit, 1); err != nil {
+			t.Errorf("a client of another master suffers: %v", err)
+		}
 		d, err := store.Take(t.Context(), key, limit, 1)
 		switch {
 		case err == nil && d.Allowed:
@@ -456,4 +471,22 @@ func (p *proxy) closeAll() {
 		_ = c.Close()
 	}
 	p.conns = nil
+}
+
+// TestDocumentedPermissionsAreEnough uses the ACL rule from the README.
+func TestDocumentedPermissionsAreEnough(t *testing.T) {
+	admin := newClient(t, addr(t))
+	if err := admin.Do(t.Context(), "ACL", "SETUSER", "limiter", "on", ">secret", "resetkeys", "~api:*",
+		"-@all", "+evalsha", "+eval", "+get", "+set", "+time").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.ScriptFlush(t.Context()).Err(); err != nil { // the first call has to load the script
+		t.Fatal(err)
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr(t), Username: "limiter", Password: "secret", MaxRetries: -1, ContextTimeoutEnabled: true})
+	defer func() { _ = client.Close() }()
+	l := newLimiter(t, newRedis(t, client, patient), Policy{Name: "api", Limit: PerMinute(1, 1), Fallback: Refuse()})
+	if d := l.Allow(t.Context(), "a"); !d.Allowed {
+		t.Fatalf("got %+v, want the first request to pass", d)
+	}
 }

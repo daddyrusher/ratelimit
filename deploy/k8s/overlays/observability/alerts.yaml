@@ -1,0 +1,28 @@
+# What to do about each alert: docs/runbook.md
+groups:
+  - name: ratelimit
+    rules:
+      - alert: RateLimitWithoutRedis
+        expr: sum by (policy) (rate(ratelimit_decisions_total{source="fallback"}[1m])) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.policy }} is limited without Redis"
+          description: "Each pod enforces its own share of the limit, or refuses everything if the policy says so."
+      - alert: RateLimitSlow
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(ratelimit_decision_duration_seconds_bucket{source="store"}[5m]))) > 0.025
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Redis takes {{ $value | humanizeDuration }} to decide (p99)"
+          description: "At 50ms the pods stop waiting for Redis and use the fallback."
+      - alert: RateLimitManyRefusals
+        expr: |
+          sum by (policy) (rate(ratelimit_decisions_total{result="refused"}[5m]))
+            / (sum by (policy) (rate(ratelimit_decisions_total[5m])) > 1) > 0.5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.policy }} refuses {{ $value | humanizePercentage }} of requests"
+          description: "One client is far over its limit, or the limit is too low for many."

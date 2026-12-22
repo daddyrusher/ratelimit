@@ -1,0 +1,55 @@
+# promtool test rules alerts_test.yaml
+rule_files: [alerts.yaml]
+evaluation_interval: 15s
+tests:
+  - name: Redis is lost for three minutes
+    interval: 15s
+    input_series:
+      - series: ratelimit_decisions_total{policy="login",result="refused",source="fallback",instance="a"}
+        values: "0x20 0+5x12 60x40"
+    alert_rule_test:
+      - {eval_time: 5m, alertname: RateLimitWithoutRedis}
+      - eval_time: 7m
+        alertname: RateLimitWithoutRedis
+        exp_alerts:
+          - exp_labels: {severity: critical, policy: login}
+            exp_annotations:
+              summary: login is limited without Redis
+              description: Each pod enforces its own share of the limit, or refuses everything if the policy says so.
+      - {eval_time: 12m, alertname: RateLimitWithoutRedis}
+  - name: slow Redis
+    interval: 15s
+    input_series:
+      - series: ratelimit_decision_duration_seconds_bucket{source="store",le="0.025"}
+        values: "0x80"
+      - series: ratelimit_decision_duration_seconds_bucket{source="store",le="0.05"}
+        values: "0+100x80"
+      - series: ratelimit_decision_duration_seconds_bucket{source="store",le="+Inf"}
+        values: "0+100x80"
+    alert_rule_test:
+      - {eval_time: 4m, alertname: RateLimitSlow}
+      - eval_time: 10m
+        alertname: RateLimitSlow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Redis takes 49.75ms to decide (p99)
+              description: At 50ms the pods stop waiting for Redis and use the fallback.
+  - name: most requests are refused
+    interval: 15s
+    input_series:
+      - series: ratelimit_decisions_total{policy="exact",result="refused",source="deny_cache"}
+        values: "0+90x80"
+      - series: ratelimit_decisions_total{policy="exact",result="allowed",source="store"}
+        values: "0+30x80"
+      - series: ratelimit_decisions_total{policy="quiet",result="refused",source="store"}
+        values: "0+1x80"
+    alert_rule_test:
+      - {eval_time: 8m, alertname: RateLimitManyRefusals}
+      - eval_time: 15m
+        alertname: RateLimitManyRefusals
+        exp_alerts: # not "quiet": less than one request per second proves nothing
+          - exp_labels: {severity: warning, policy: exact}
+            exp_annotations:
+              summary: exact refuses 75% of requests
+              description: One client is far over its limit, or the limit is too low for many.

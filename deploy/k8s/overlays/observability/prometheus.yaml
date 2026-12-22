@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+rule_files: [alerts.yaml]
+scrape_configs:
+  - job_name: demo
+    dns_sd_configs:
+      - {names: [demo-admin], type: A, port: 8081, refresh_interval: 5s}

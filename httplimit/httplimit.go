@@ -3,6 +3,7 @@ package httplimit
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -52,7 +53,7 @@ func ForwardedFor(trusted ...netip.Prefix) Client {
 		addr := peer.Addr().Unmap()
 		hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 		for i := len(hops) - 1; i >= 0 && isTrusted(addr); i-- {
-			hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+			hop, err := parseHop(strings.TrimSpace(hops[i]))
 			if err != nil {
 				break
 			}
@@ -60,6 +61,14 @@ func ForwardedFor(trusted ...netip.Prefix) Client {
 		}
 		return client.IP(addr)
 	}
+}
+
+// parseHop also understands addresses with a port, which some proxies send.
+func parseHop(s string) (netip.Addr, error) {
+	if withPort, err := netip.ParseAddrPort(s); err == nil {
+		return withPort.Addr(), nil
+	}
+	return netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
 }
 
 // Option changes the middleware.
@@ -84,8 +93,9 @@ func New(limiter *ratelimit.Limiter, client Client, options ...Option) func(http
 		option(m)
 	}
 	policy := limiter.Policy()
-	refill := policy.Limit.Period * time.Duration(policy.Limit.Burst) / time.Duration(policy.Limit.Rate)
-	m.policy = fmt.Sprintf("%q;q=%d;w=%d", policy.Name, policy.Limit.Burst, seconds(refill))
+	// In floating point: the product can be too large for a Duration.
+	window := math.Ceil(policy.Limit.Period.Seconds() * float64(policy.Limit.Burst) / float64(policy.Limit.Rate))
+	m.policy = fmt.Sprintf("%q;q=%d;w=%d", policy.Name, policy.Limit.Burst, int64(window))
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

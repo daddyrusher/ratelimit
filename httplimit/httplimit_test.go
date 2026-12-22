@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/daddyrusher/ratelimit"
 )
@@ -55,6 +56,18 @@ func TestNewConnectionsDoNotGetANewLimit(t *testing.T) {
 	}
 }
 
+func TestWindowOfALargeDailyQuota(t *testing.T) {
+	limiter, err := ratelimit.New(ratelimit.NewMemory(100), ratelimit.Policy{Name: "day",
+		Limit: ratelimit.Limit{Rate: 200_000, Period: 24 * time.Hour, Burst: 200_000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(limiter, RemoteIP, WithHeaders())(http.NotFoundHandler())
+	if got := get(t, h, "192.0.2.1:1", nil).Header().Get("RateLimit-Policy"); got != `"day";q=200000;w=86400` {
+		t.Fatalf("got %s", got)
+	}
+}
+
 func TestClients(t *testing.T) {
 	forwarded := ForwardedFor(netip.MustParsePrefix("10.0.0.0/8"))
 	chain := func(values ...string) http.Header { return http.Header{"X-Forwarded-For": values} }
@@ -73,6 +86,9 @@ func TestClients(t *testing.T) {
 		"made-up addresses in front": {forwarded, "10.0.0.1:99", chain("203.0.113.9", "192.0.2.1"), "ip:192.0.2.1"},
 		"header from a stranger":     {forwarded, "192.0.2.1:99", chain("203.0.113.9"), "ip:192.0.2.1"},
 		"garbage in the header":      {forwarded, "10.0.0.1:99", chain("192.0.2.1, nonsense"), "ip:10.0.0.1"},
+		"address with a port":        {forwarded, "10.0.0.1:99", chain("192.0.2.1:4711"), "ip:192.0.2.1"},
+		"IPv6 with a port":           {forwarded, "10.0.0.1:99", chain("[2001:db8::1]:4711"), "ip:2001:db8::/64"},
+		"IPv6 in brackets":           {forwarded, "10.0.0.1:99", chain("[2001:db8::1]"), "ip:2001:db8::/64"},
 		"proxy without the header":   {forwarded, "10.0.0.1:99", nil, "ip:10.0.0.1"},
 	} {
 		t.Run(name, func(t *testing.T) {

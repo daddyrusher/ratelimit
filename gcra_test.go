@@ -81,6 +81,22 @@ func TestKeyRecoversWhenLimitShrinksOrClockIsSetBack(t *testing.T) {
 	}
 }
 
+func TestRetryAfterHoldsAfterTheLimitShrinks(t *testing.T) {
+	stores := map[string]Store{"memory": NewMemory(100), "redis": newRedis(t, newClient(t, addr(t)), patient)}
+	for name, store := range stores {
+		before, after := Limit{Rate: 10, Period: time.Hour, Burst: 100}, PerSecond(100, 5)
+		take(t, store, "shrink", before, 100)
+		d := take(t, store, "shrink", after, 1)
+		if d.Allowed || d.RetryAfter > 10*time.Millisecond {
+			t.Fatalf("%s: got %+v, want a refusal for one event", name, d)
+		}
+		time.Sleep(d.RetryAfter + time.Millisecond)
+		if d := take(t, store, "shrink", after, 1); !d.Allowed {
+			t.Fatalf("%s: refused after RetryAfter: %+v", name, d)
+		}
+	}
+}
+
 func TestIntervalNeverLoosensTheLimit(t *testing.T) {
 	for _, rate := range []int{1, 3, 7, 999, 1000, 10_000, 30_000, 1_000_000} {
 		limit := PerSecond(rate, 1)

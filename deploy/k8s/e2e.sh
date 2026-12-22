@@ -2,6 +2,10 @@
 # Checks the promises of the limiter in a real cluster: pods come and go, Redis
 # disappears, and a client never gets more than its limit.
 #
+#   e2e.sh [test]  create a cluster, check everything, delete the cluster
+#   e2e.sh up      create a cluster with the demo, Prometheus and Grafana
+#   e2e.sh down    delete the cluster
+#
 #   CLUSTER=apple  nodes are containers of github.com/apple/container (macOS)
 #   CLUSTER=kind   nodes are Docker containers
 #   KEEP=1         leave the cluster running afterwards
@@ -11,6 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 CLUSTER=${CLUSTER:-kind}
+command=${1:-test}
 name=ratelimit-e2e
 work=$PWD/.e2e
 export KUBECONFIG=$work/kubeconfig
@@ -22,6 +27,14 @@ mkdir -p "$work"
 
 k() { kubectl --context "$context" -n ratelimit "$@"; }
 
+delete_cluster() {
+  if [[ $CLUSTER == apple ]]; then
+    container cluster delete --name "$name"
+  else
+    "${kind[@]}" delete cluster --name "$name"
+  fi
+}
+
 cleanup() {
   status=$?
   trap - EXIT
@@ -29,13 +42,7 @@ cleanup() {
     k get pods -o wide || true
     k logs -l app=demo --tail 5 --prefix || true
   fi
-  if [[ -n $created && -z ${KEEP:-} ]]; then
-    if [[ $CLUSTER == apple ]]; then
-      container cluster delete --name "$name" || true
-    else
-      "${kind[@]}" delete cluster --name "$name" || true
-    fi
-  fi
+  if [[ -n $created && -z ${KEEP:-} ]]; then delete_cluster || true; fi
   if [[ -n $started_service && -z ${KEEP:-} ]]; then container system stop || true; fi
   exit "$status"
 }
@@ -127,6 +134,12 @@ check() {
     END { exit bad || !found }'
 }
 
+if [[ $command == down ]]; then
+  trap - EXIT
+  delete_cluster
+  exit
+fi
+
 echo "--- cluster"
 "create_$CLUSTER"
 
@@ -136,6 +149,22 @@ k create configmap k6 --from-file=load/limit.js --dry-run=client -o yaml | k app
 k rollout restart deployment/demo >/dev/null # the tag stays the same when the image changes
 k rollout status deployment/redis --timeout=120s
 k rollout status deployment/demo --timeout=120s
+
+if [[ $command == up ]]; then
+  KEEP=1
+  k apply -k deploy/k8s/overlays/observability
+  k rollout status deployment/prometheus --timeout=300s
+  k rollout status deployment/grafana --timeout=300s
+  cat <<TEXT
+
+The demo is running. To reach it:
+  export KUBECONFIG=$KUBECONFIG
+  kubectl -n ratelimit port-forward svc/demo 8080:80 &
+  kubectl -n ratelimit port-forward svc/grafana 3000 &
+  kubectl -n ratelimit port-forward svc/prometheus 9091:9090 &
+TEXT
+  exit
+fi
 
 echo "--- 1. three pods share one limit"
 load exact /exact 20s

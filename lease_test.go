@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -122,6 +123,31 @@ func TestLeaseGivesOutTheRestOfTheLimit(t *testing.T) {
 			t.Fatal("refused after RetryAfter")
 		}
 	})
+}
+
+// failing answers the first calls and then fails.
+type failing struct {
+	store Store
+	left  int
+}
+
+func (f *failing) Take(ctx context.Context, key string, limit Limit, n int) (Decision, error) {
+	if f.left--; f.left < 0 {
+		return Decision{}, errors.New("down")
+	}
+	return f.store.Take(ctx, key, limit, n)
+}
+
+func TestLeaseUsesTheFallbackWhenRefillFailsHalfway(t *testing.T) {
+	memory := NewMemory(100)
+	limit := PerMinute(5, 20)
+	take(t, memory, "p:a", limit, 17) // less than a batch is left
+	l := newLimiter(t, &failing{store: memory, left: 1}, Policy{Name: "p", Limit: limit, Lease: 10, Fallback: LocalShare(2)})
+	for i := range 5 {
+		if !l.Allow(t.Context(), "a").Allowed {
+			t.Fatalf("request %d was refused, but the local share is 10", i)
+		}
+	}
 }
 
 func TestUnspentLeaseExpires(t *testing.T) {

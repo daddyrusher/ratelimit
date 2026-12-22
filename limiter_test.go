@@ -128,10 +128,16 @@ func TestObserverLearnsWhereADecisionCameFrom(t *testing.T) {
 }
 
 func TestImpossibleCostIsRefused(t *testing.T) {
-	l := newLimiter(t, &remote{memory: NewMemory(100)}, Policy{Name: "p", Limit: PerSecond(1, 3), Fallback: LocalShare(1)})
-	for _, n := range []int{-1, 0, 4} {
-		if l.AllowN(t.Context(), "a", n).Allowed {
-			t.Errorf("cost %d was allowed", n)
+	for _, lease := range []int{0, 2} {
+		l := newLimiter(t, &remote{memory: NewMemory(100)}, Policy{Name: "p", Limit: PerMinute(1, 3), Lease: lease, Fallback: LocalShare(1)})
+		l.Allow(t.Context(), "a")
+		for _, n := range []int{-100, 0, 4} {
+			if l.AllowN(t.Context(), "a", n).Allowed {
+				t.Errorf("lease %d: cost %d was allowed", lease, n)
+			}
+		}
+		if got := l.AllowN(t.Context(), "a", 2); !got.Allowed || got.Remaining != 0 {
+			t.Errorf("lease %d: got %+v, want exactly the two events that are left", lease, got)
 		}
 	}
 }

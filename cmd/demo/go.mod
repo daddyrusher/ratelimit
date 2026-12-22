@@ -3,8 +3,8 @@ module github.com/daddyrusher/ratelimit/cmd/demo
 go 1.27
 
 require (
-	github.com/daddyrusher/ratelimit v0.0.0
-	github.com/daddyrusher/ratelimit/grpclimit v0.0.0
+	github.com/daddyrusher/ratelimit v0.1.0
+	github.com/daddyrusher/ratelimit/grpclimit v0.1.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
 	go.uber.org/goleak v1.3.0

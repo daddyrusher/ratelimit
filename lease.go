@@ -79,7 +79,7 @@ func (l *leases) spend(own *lease, n int) (Decision, bool) {
 // requests than a batch are for the store to decide.
 func (l *leases) usedUp(own *lease, n int) (Decision, bool) {
 	wait := own.emptyUntil - l.clients.now()
-	if wait <= 0 || n > l.batch {
+	if wait <= 0 || n-own.left > l.batch {
 		return Decision{}, false
 	}
 	return Decision{
@@ -97,12 +97,15 @@ func (l *leases) usedUp(own *lease, n int) (Decision, bool) {
 // process ask the store all the time, which a lease is there to avoid.
 func (l *leases) refill(ctx context.Context, store Store, key string, own *lease, n int) (Decision, error) {
 	asked := l.clients.now()
-	want := max(n, l.batch)
+	missing := n - own.left
+	want := max(missing, l.batch)
 	d, err := store.Take(ctx, key, l.limit, want)
-	if err == nil && !d.Allowed && d.Remaining >= n {
+	if err == nil && !d.Allowed && d.Remaining >= missing {
 		want = d.Remaining
-		own.emptyUntil = asked + toTicks(d.RetryAfter) + int64(want)*l.limit.interval()
-		d, err = store.Take(ctx, key, l.limit, want)
+		batchAt := asked + toTicks(d.RetryAfter) + int64(want)*l.limit.interval()
+		if d, err = store.Take(ctx, key, l.limit, want); err == nil {
+			own.emptyUntil = batchAt
+		}
 	}
 	if err != nil || !d.Allowed {
 		return d, err

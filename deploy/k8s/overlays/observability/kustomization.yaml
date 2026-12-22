@@ -1,0 +1,12 @@
+# The local overlay with Prometheus and Grafana.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ratelimit
+resources:
+  - ../local
+  - monitoring.yaml
+configMapGenerator:
+  - name: prometheus
+    files: [prometheus.yaml, alerts.yaml]
+  - name: grafana
+    files: [datasources.yaml, dashboards.yaml, dashboard.json]
