@@ -32,3 +32,22 @@ func BenchmarkMemory(b *testing.B) {
 		})
 	})
 }
+
+func BenchmarkLimiter(b *testing.B) {
+	limit := PerSecond(1_000_000, 100_000_000) // more than the loop below can spend
+	for name, policy := range map[string]Policy{
+		"lease":      {Name: "p", Limit: limit, Lease: 1_000_000, Fallback: Refuse()},
+		"deny cache": {Name: "p", Limit: PerMinute(1, 1), Fallback: Refuse()},
+	} {
+		b.Run(name, func(b *testing.B) {
+			l, err := New(&slow{store: NewMemory(1000)}, policy)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				l.Allow(b.Context(), "client")
+			}
+		})
+	}
+}

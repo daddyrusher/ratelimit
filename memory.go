@@ -4,14 +4,14 @@ import "context"
 
 // Memory is a Store within one process. It needs no background goroutine.
 type Memory struct {
-	tats *table
+	tats *table[struct{}]
 }
 
 // NewMemory returns a store that remembers about maxKeys keys at most. Beyond
 // that it forgets keys that have used little of their limit, which gives them
 // a full burst again.
 func NewMemory(maxKeys int) *Memory {
-	return &Memory{tats: newTable(maxKeys)}
+	return &Memory{tats: newTable[struct{}](maxKeys)}
 }
 
 // Take implements Store.
@@ -27,9 +27,9 @@ func (m *Memory) Take(_ context.Context, key string, limit Limit, n int) (Decisi
 	defer s.mu.Unlock()
 	// Read inside the lock, so that time never goes back between two requests.
 	now := m.tats.now()
-	next, d := gcra(s.at[key], now, limit.interval(), int64(limit.Burst), int64(n))
+	next, d := gcra(s.entries[key].until, now, limit.interval(), int64(limit.Burst), int64(n))
 	if d.Allowed {
-		s.set(key, next, now, m.tats.keysInShard)
+		s.set(key, entry[struct{}]{until: next}, now, m.tats.keysInShard)
 	}
 	return d, nil
 }

@@ -21,7 +21,8 @@ jobs:
       - run: go mod tidy -diff
       # -count=1: cached results would hide problems with Docker or Redis.
       - run: go test -race -count=1 ./...
-      - run: go test -run '^$' -fuzz FuzzGCRA -fuzztime 30s .
+      - run: go test -run '^$' -fuzzminimizetime 1s -fuzz FuzzGCRA -fuzztime 30s .
+      - run: go test -run '^$' -fuzzminimizetime 1s -fuzz FuzzLease -fuzztime 30s .
 
   lint:
     runs-on: ubuntu-latest

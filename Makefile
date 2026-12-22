@@ -4,7 +4,8 @@ test: ## run all tests; needs Docker
 	go test -race ./...
 
 fuzz: ## look for a sequence of requests that breaks a limit
-	go test -run '^$$' -fuzz FuzzGCRA -fuzztime 1m .
+	go test -run '^$$' -fuzzminimizetime 1s -fuzz FuzzGCRA -fuzztime 1m .
+	go test -run '^$$' -fuzzminimizetime 1s -fuzz FuzzLease -fuzztime 1m .
 
 bench:
 	go test -run '^$$' -bench . -benchmem ./...

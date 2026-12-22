@@ -150,6 +150,7 @@ func TestNewRefusesUnclearPolicies(t *testing.T) {
 		"no name":     {Limit: PerSecond(1, 1), Fallback: Refuse()},
 		"colon":       {Name: "p:q", Limit: PerSecond(1, 1), Fallback: Refuse()},
 		"no limit":    {Name: "p", Fallback: Refuse()},
+		"huge lease":  {Name: "p", Limit: PerSecond(1, 5), Lease: 6, Fallback: Refuse()},
 		"no fallback": {Name: "p", Limit: PerSecond(1, 1)},
 	} {
 		if _, err := New(&remote{}, policy); err == nil {

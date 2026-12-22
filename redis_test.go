@@ -67,18 +67,23 @@ var patient = RedisOptions{Timeout: 5 * time.Second}
 
 // TestScriptDecidesLikeGCRA feeds both implementations the same moments.
 func TestScriptDecidesLikeGCRA(t *testing.T) {
+	// The clock of the test replaces the one of Redis. Keys must not expire by
+	// the real clock meanwhile, TestIdleKeysDisappearFromRedis is about that.
 	const clock = "redis.call('TIME')"
-	if strings.Count(gcraSource, clock) != 1 {
-		t.Fatal("the script does not read the time the way this test replaces it")
+	const expiry = ", 'PX', math.ceil((next - now) / 8000)"
+	if strings.Count(gcraSource, clock) != 1 || strings.Count(gcraSource, expiry) != 1 {
+		t.Fatal("the script does not look the way this test changes it")
 	}
-	script := redis.NewScript(strings.Replace(gcraSource, clock, "{ARGV[4], ARGV[5]}", 1))
+	script := redis.NewScript(strings.NewReplacer(clock, "{ARGV[4], ARGV[5]}", expiry, "").Replace(gcraSource))
 	client := newClient(t, addr(t))
 	random := rand.New(rand.NewPCG(1, 2))
 
 	for _, limit := range []Limit{PerSecond(10, 5), PerSecond(3, 100), PerSecond(30_000, 7), PerMinute(7, 1), PerSecond(1_000_000, 1000)} {
 		key := fmt.Sprintf("same:%+v", limit)
-		// Far enough in the future for keys not to expire during the test.
-		seconds, micros := time.Now().Unix()+1000, int64(0)
+		if err := client.Del(t.Context(), key).Err(); err != nil { // left by -count
+			t.Fatal(err)
+		}
+		seconds, micros := time.Now().Unix(), int64(0)
 		var tat int64
 		for step := range 400 {
 			micros += random.Int64N(limit.interval()/4 + 2)
@@ -95,9 +100,6 @@ func TestScriptDecidesLikeGCRA(t *testing.T) {
 			got := Decision{reply[0] == 1, int(reply[1]), fromTicks(reply[2]), fromTicks(reply[3])}
 			if got != want {
 				t.Fatalf("%+v, step %d: redis says %+v, gcra %+v", limit, step, got, want)
-			}
-			if err := client.Persist(t.Context(), key).Err(); err != nil {
-				t.Fatal(err)
 			}
 		}
 	}
