@@ -46,8 +46,9 @@ type Redis struct {
 	inFlight chan struct{}
 
 	start time.Time
-	// single is the health of a single server, masters are those of a cluster
-	// by address: losing one must not stop requests to the others.
+	// single is the health of a single server, or of a cluster as a whole while
+	// its layout is unknown. masters are those of a cluster by address: losing
+	// one must not stop requests to the others.
 	single  health
 	masters sync.Map
 }
@@ -114,8 +115,7 @@ func (r *Redis) Take(ctx context.Context, key string, limit Limit, n int) (Decis
 	}
 	deadline, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	server := r.serverOf(deadline, key)
-	if !r.mayAsk(server) {
+	if !r.mayAsk(&r.single) {
 		return Decision{}, ErrUnavailable
 	}
 	select {
@@ -125,17 +125,21 @@ func (r *Redis) Take(ctx context.Context, key string, limit Limit, n int) (Decis
 		return Decision{}, ErrUnavailable
 	}
 
-	reply, err := gcraScript.Run(deadline, r.client, []string{key}, limit.interval(), limit.Burst, n).Int64Slice()
+	var reply []int64
+	server, err := r.serverOf(deadline, key)
+	if err == nil {
+		if server != &r.single && !r.mayAsk(server) {
+			return Decision{}, ErrUnavailable
+		}
+		reply, err = gcraScript.Run(deadline, r.client, []string{key}, limit.interval(), limit.Burst, n).Int64Slice()
+	}
 	if err != nil {
 		if !gaveUp(ctx, deadline, err) {
 			r.failed(context.WithoutCancel(ctx), server)
 		}
 		return Decision{}, fmt.Errorf("ratelimit: redis: %w", err)
 	}
-	if server.failures.Load() != 0 { // no writes to shared memory while all is well
-		server.failures.Store(0)
-		server.retryAt.Store(0)
-	}
+	server.answered()
 	if len(reply) != 4 {
 		return Decision{}, fmt.Errorf("ratelimit: redis: unexpected reply %v", reply)
 	}
@@ -164,22 +168,31 @@ func isTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout()
 }
 
-// serverOf returns the health of the server responsible for key.
-func (r *Redis) serverOf(ctx context.Context, key string) *health {
+// serverOf returns the health of the server responsible for key. The first
+// call for a cluster has to ask it for its layout, which can fail.
+func (r *Redis) serverOf(ctx context.Context, key string) (*health, error) {
 	cluster, ok := r.client.(*redis.ClusterClient)
 	if !ok {
-		return &r.single
+		return &r.single, nil
 	}
 	master, err := cluster.MasterForKey(ctx, key)
-	if err != nil { // the cluster has not been reached yet
-		return &r.single
+	if err != nil {
+		return &r.single, err
 	}
+	r.single.answered()
 	addr := master.Options().Addr
 	if known, ok := r.masters.Load(addr); ok {
-		return known.(*health)
+		return known.(*health), nil
 	}
 	known, _ := r.masters.LoadOrStore(addr, new(health))
-	return known.(*health)
+	return known.(*health), nil
+}
+
+func (h *health) answered() {
+	if h.failures.Load() != 0 { // no writes to shared memory while all is well
+		h.failures.Store(0)
+		h.retryAt.Store(0)
+	}
 }
 
 // mayAsk is false during a pause. When it ends, only one caller gets true and

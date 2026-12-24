@@ -35,6 +35,7 @@ func TestMetrics(t *testing.T) {
 	observe(ratelimit.Event{Policy: "api", Allowed: true, Source: ratelimit.SourceFallback, Err: ratelimit.ErrUnavailable})
 	observe(ratelimit.Event{Policy: "api", Source: ratelimit.SourceFallback, Err: fmt.Errorf("redis: %w", context.DeadlineExceeded)})
 	observe(ratelimit.Event{Policy: "api", Source: ratelimit.SourceFallback, Err: fmt.Errorf("redis: %w", socketTimeout(t))})
+	observe(ratelimit.Event{Policy: "api", Source: ratelimit.SourceStore, Err: ratelimit.ErrCost})
 
 	want := `
 # HELP ratelimit_decisions_total Decisions by policy, result (allowed or refused) and source (store, deny_cache, lease or fallback).
@@ -43,8 +44,10 @@ ratelimit_decisions_total{policy="api",result="allowed",source="fallback"} 1
 ratelimit_decisions_total{policy="api",result="allowed",source="store"} 1
 ratelimit_decisions_total{policy="api",result="refused",source="deny_cache"} 1
 ratelimit_decisions_total{policy="api",result="refused",source="fallback"} 2
-# HELP ratelimit_store_errors_total Decisions made without an answer of the store, by reason: not_asked (paused after failures or too many requests in flight), timeout, canceled (the caller gave up) or other.
+ratelimit_decisions_total{policy="api",result="refused",source="store"} 1
+# HELP ratelimit_store_errors_total Decisions made without an answer of the store, by reason: not_asked (paused after failures or too many requests in flight), timeout, canceled (the caller gave up), cost (the request could never pass) or other.
 # TYPE ratelimit_store_errors_total counter
+ratelimit_store_errors_total{policy="api",reason="cost"} 1
 ratelimit_store_errors_total{policy="api",reason="not_asked"} 1
 ratelimit_store_errors_total{policy="api",reason="timeout"} 2
 `

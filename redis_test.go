@@ -275,6 +275,43 @@ func TestRequestsDoNotQueueUpForASlowRedis(t *testing.T) {
 	}
 }
 
+// TestUnreachableClusterDelaysOnlyAFewRequests is about a process that starts
+// while the cluster is down, so that the client does not know its layout.
+func TestUnreachableClusterDelaysOnlyAFewRequests(t *testing.T) {
+	silent, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0") // connects but never replies
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	client := redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{silent.Addr().String()}, ContextTimeoutEnabled: true})
+	defer func() { _ = client.Close() }()
+	store := newRedis(t, client, RedisOptions{Timeout: 300 * time.Millisecond, Pause: time.Minute, MaxInFlight: 5})
+
+	ask := func() (unavailable int32) {
+		var refused atomic.Int32
+		var wg sync.WaitGroup
+		for range 50 {
+			wg.Go(func() {
+				if _, err := store.Take(t.Context(), "cold", PerSecond(1, 1), 1); errors.Is(err, ErrUnavailable) {
+					refused.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		return refused.Load()
+	}
+	if got := ask(); got != 45 {
+		t.Fatalf("%d of 50 were refused at once, want 45", got)
+	}
+	start := time.Now()
+	if got := ask(); got != 50 {
+		t.Fatalf("%d of 50 were refused during the pause, want all", got)
+	}
+	if waited := time.Since(start); waited > 150*time.Millisecond {
+		t.Fatalf("requests waited %v during the pause", waited)
+	}
+}
+
 func TestImpatientCallersDoNotPauseRedis(t *testing.T) {
 	proxy := newProxy(t, addr(t))
 	store := newRedis(t, newClient(t, proxy.addr()), patient)

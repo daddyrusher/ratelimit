@@ -60,7 +60,7 @@ mux.Handle("POST /login", httplimit.New(login, httplimit.RemoteIP)(signIn))
 | Память и Redis решают одинаково | одни и те же вычисления | `TestScriptDecidesLikeGCRA` |
 | Работает в Redis Cluster и переживает потерю мастера | один ключ на решение, обновление карты кластера после сбоев | `TestClusterKeepsTheLimitAndSurvivesLosingAMaster` |
 | Потерянный ответ не засчитывает событие дважды | никаких повторов | `TestLostReplyCountsOnce`, `TestNewRedisRefusesUnsafeClients` |
-| Зависший Redis не вешает сервис | таймаут, пауза, предел одновременных обращений | `TestFrozenRedisDelaysOnlyAFewRequests`, `TestRequestsDoNotQueueUpForASlowRedis`, e2e 4 |
+| Зависший Redis не вешает сервис | таймаут, пауза, предел одновременных обращений | `TestFrozenRedisDelaysOnlyAFewRequests`, `TestUnreachableClusterDelaysOnlyAFewRequests`, `TestRequestsDoNotQueueUpForASlowRedis`, e2e 4 |
 | Клиент сверх лимита не нагружает Redis | отказ запоминается в поде до названного Redis срока | `TestDenyCacheChangesNoDecision` |
 | Память ограничена | в таблицах не больше `WithLocalKeys` | `TestMemoryDoesNotGrowWithTheNumberOfKeys` |
 | Новое соединение не даёт нового лимита | порт в ключ не входит, IPv6 считается по сети /64 | `TestNewConnectionsDoNotGetANewLimit`, `TestClients` |

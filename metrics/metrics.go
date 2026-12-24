@@ -21,7 +21,7 @@ func New(registry prometheus.Registerer) (func(ratelimit.Event), error) {
 	}, []string{"policy", "result", "source"})
 	storeErrors := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "ratelimit_store_errors_total",
-		Help: "Decisions made without an answer of the store, by reason: not_asked (paused after failures or too many requests in flight), timeout, canceled (the caller gave up) or other.",
+		Help: "Decisions made without an answer of the store, by reason: not_asked (paused after failures or too many requests in flight), timeout, canceled (the caller gave up), cost (the request could never pass) or other.",
 	}, []string{"policy", "reason"})
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "ratelimit_decision_duration_seconds",
@@ -49,6 +49,8 @@ func New(registry prometheus.Registerer) (func(ratelimit.Event), error) {
 func reason(err error) string {
 	var network net.Error
 	switch {
+	case errors.Is(err, ratelimit.ErrCost):
+		return "cost"
 	case errors.Is(err, ratelimit.ErrUnavailable):
 		return "not_asked"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
